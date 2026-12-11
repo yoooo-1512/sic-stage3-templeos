@@ -1,0 +1,16 @@
+streamlit>=1.40
+paho-mqtt>=2.0
+pyserial>=3.5
+plotly>=5.20
+pandas>=2.0
+
+# AI Assistant (Gemini). Opsional: tanpa ini dashboard tetap jalan, hanya halaman AI nonaktif
+google-genai>=1.0
+
+# Panggilan Telegram saat BAHAYA (opsional; dashboard tetap jalan tanpa ini)
+python-dotenv
+# py-tgcalls[pyrogram] memasang "pyrogrammod" (fork Pyrogram yang punya GroupcallForbidden dll.).
+# JANGAN pasang paket "pyrogram" asli (2.0.106, tidak dikembangkan lagi): bentrok & error import.
+# Wajib Python 3.12 (.venv). Python 3.14+ tidak didukung.
+py-tgcalls[pyrogram]
+ntgcalls
