@@ -1,4 +1,4 @@
-# templeOS — Smart Gas Leakage Detection System
+# templeOS - Smart Gas Leakage Detection System
 
 Samsung Innovation Campus Batch 8 — Stage 3
 
@@ -26,7 +26,6 @@ Alarm lokal tetap bekerja tanpa internet. Gemini hanya menjelaskan hasil, tidak 
 | [`dashboard_gas/app.py`](dashboard_gas/app.py) | Dashboard, AI Assistant (LLM), dan panggilan Telegram dalam satu file |
 | [`dashboard_gas/`](dashboard_gas/) | File pendukung dashboard dan [panduan lengkap](dashboard_gas/README.md) |
 | [`firmware_esp32/`](firmware_esp32/) | Sketch Arduino ESP32 (utama: `templeOS_gasDetect_mqtt`) |
-| [`model_ai/`](model_ai/) | Dataset, skrip training, dan model hasil ekspor |
 
 ## Menjalankan dashboard
 
