@@ -1,0 +1,2 @@
+# sic-stage3-templeos
+Project SIC Batch 8 tahap Stage 3 dengan Judul Final Project: SMART GAS LEAKAGE DETECTION BERBASIS MULTI-SENSOR IOT, MACHINE LEARNING, DAN LLM ASSISTANT
