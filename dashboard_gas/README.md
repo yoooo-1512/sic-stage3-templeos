@@ -1,8 +1,8 @@
-# templeOS — Dashboard Pendeteksi Kebocoran Gas LPG
+# templeOS - Dashboard Pendeteksi Kebocoran Gas LPG
 
 Dashboard Streamlit (tema gelap/terang, tanpa CDN sehingga tampil tanpa internet) untuk memantau ESP32 + MQ-2 + DHT11.
-Jalur komunikasi: **MQTT (utama)** → **USB Serial (cadangan)**. Tidak ada data dummy:
-jika ESP32 tidak mengirim data, semua nilai tampil **"–"** dan status **TIDAK TERDETEKSI**.
+Jalur komunikasi: **MQTT (utama)** → **USB Serial (cadangan)**.|
+Jika ESP32 tidak mengirim data, semua nilai tampil **"–"** dan status **TIDAK TERDETEKSI**.
 Saat status **WASPADA** atau **BAHAYA**, dashboard mengirim pesan rinci lalu **menelepon Telegram** otomatis (suara WASPADA berbeda dari suara BAHAYA).
 
 ## 1. Struktur folder
@@ -125,17 +125,3 @@ alarm ESP32 tetap berjalan.
 > **Asisten:** Gas ADC 512 dengan suhu 30,5 °C. Model melewati aturan suhu ≤ 31,95 → gas > 329,5 → suhu ≤ 31,75,
 > sehingga hasilnya WASPADA. Periksa selang & regulator dan buka ventilasi. *(Saran ini tidak menggantikan alarm ESP32.)*
 
-## Catatan penting
-
-- **Alarm utama tetap di ESP32** (LED, buzzer, OLED), bekerja walau laptop/internet mati.
-- `.env` dan `*.session` memberi akses ke akun Telegram-mu. Jangan dibagikan (sudah masuk `.gitignore`).
-- Broker publik HiveMQ bisa dikirimi data palsu oleh siapa saja. Ganti awalan topik dengan nama acak
-  (misal `templeOS-x7k29q/gas/data`) di `konfigurasi.h` **dan** di Pengaturan.
-- Setelah mengedit `app.py`, hentikan Streamlit (Ctrl+C) lalu jalankan lagi.
-
-## Catatan redesain UI
-- Halaman: Dashboard, Riwayat Data, AI Assistant, Pengaturan, Tentang Sistem (arsitektur, evaluasi model, aktuator, panduan).
-- Tema gelap/terang lewat saklar di sidebar (tersimpan di `config.json`); responsif desktop & mobile.
-- Evaluasi model dihitung dari `model_ai/` dataset dengan model RF yang dipakai ESP32. Nilainya **bukan** hold-out dan **bukan** hasil hardware; untuk laporan, buat split train/test sendiri.
-- Jika Gemini tidak tersedia (offline/kuota/timeout), AI Assistant menampilkan **Ringkasan lokal otomatis** yang diberi label jelas, bukan jawaban Gemini. Gemini hanya menjelaskan, tidak menentukan klasifikasi atau mengendalikan alarm.
-- Paket error sensor dari firmware (MQ-2 tidak terbaca, DHT11 tidak valid) ditampilkan sebagai "Sensor Error", bukan nilai 0 atau AMAN.
