@@ -1,8 +1,7 @@
 """
-=====================================================================
- templeOS - Dashboard Pendeteksi Kebocoran Gas LPG
- Samsung Innovation Campus Batch 8 - Stage 3
-=====================================================================
+Made with Love by templeOS - Dashboard Pendeteksi Kebocoran Gas LPG
+Samsung Innovation Campus Batch 8 - Stage 3
+
 ESP32 (MQ-2 + DHT11 + model AI di perangkat) -> MQTT / USB Serial -> dashboard ini.
 
 Menjalankan dashboard :  streamlit run app.py
@@ -16,13 +15,6 @@ ISI FILE INI
             Tampilan dashboard (Streamlit) dan evaluasi model
   BAGIAN 4  Login Telegram
 Server data real-time ada di live_realtime.py.
-
-TIDAK ADA DATA DUMMY. Tanpa data dari ESP32 dashboard menampilkan "-" dan status
-TIDAK TERDETEKSI. Alarm (LED & buzzer) tetap dijalankan ESP32; dashboard hanya memantau.
-Wi-Fi ESP32 diatur lewat captive portal di ESP32 (bukan dari dashboard).
-
-KEAMANAN: tidak ada API key, token, atau password di kode ini. Semua rahasia
-dibaca dari file .env (lihat .env.example) yang tidak ikut diunggah ke Git.
 """
 
 import os
@@ -32,9 +24,6 @@ import sys
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-# Streamlit menjalankan ulang file utama di SETIAP interaksi. Agar thread, cache,
-# dan koneksi hanya dibuat sekali, file ini mengimpor dirinya sebagai modul "app"
-# lalu memanggil jalankan(); sisa file tidak dieksekusi ulang tiap rerun.
 if __name__ == "__main__" and get_script_run_ctx() is not None:
     st.set_page_config(
         page_title="templeOS · Pendeteksi Gas LPG",
@@ -74,9 +63,7 @@ import streamlit.components.v1 as components
 import live_realtime
 
 
-#######################################################################
-#  BAGIAN 1 - KEAMANAN RAHASIA (.env)
-#######################################################################
+# Bagian 1: keamanan rahasia (.env)
 
 FOLDER_PROYEK = os.path.dirname(os.path.abspath(__file__))
 FILE_ENV = os.path.join(FOLDER_PROYEK, ".env")
@@ -92,7 +79,7 @@ except ImportError:
 
 
 def perintah_pip(paket):
-    """Perintah pip yang PASTI memasang ke Python yang sedang berjalan."""
+    """Perintah pip yang memasang ke Python yang sedang berjalan."""
     return f'"{sys.executable}" -m pip install {paket}'
 
 
@@ -169,29 +156,19 @@ def amankan_izin_file(path):
     return False, (hasil.stderr or hasil.stdout).strip()[:200]
 
 
-# Muat sekali saat modul di-import
 muat_env()
 
 
-#######################################################################
-#  BAGIAN 2 - AI ASSISTANT / LLM (Google Gemini)
-#######################################################################
-# Peran LLM di sistem ini HANYA sebagai lapisan penjelasan & interaksi:
-#   - Keputusan AMAN / WASPADA / BAHAYA tetap dibuat model AI di ESP32
-#     (model_gas.h). LLM tidak mengubah status, alarm, atau Telegram.
-#   - LLM menerima KONTEKS berisi data sensor nyata, hasil prediksi ESP32,
-#     jalur keputusan model, dan ringkasan riwayat, lalu menjelaskannya
-#     dengan bahasa alami + memberi rekomendasi.
-#   - Jika internet / API mati, fungsi di sini mengembalikan pesan error
-#     biasa. Dashboard & alarm ESP32 tetap berjalan normal.
+# Bagian 2: AI Assistant / LLM (Google Gemini)
+# LLM hanya menjelaskan dan memberi rekomendasi; status AMAN/WASPADA/BAHAYA tetap dari model di ESP32.
+# Bila internet atau API mati, fungsi di sini mengembalikan pesan error biasa dan dashboard tetap jalan.
 
 genai = None
 types = None
 GENAI_TERSEDIA = False
 PESAN_IMPORT_GENAI = ""
 
-# Perintah pip yang PASTI memasang ke Python yang sedang menjalankan dashboard
-# (perintah "pip" biasa bisa mengarah ke Python lain).
+# Lewat sys.executable karena "pip" biasa bisa mengarah ke Python lain.
 PERINTAH_PIP = f'"{sys.executable}" -m pip install google-genai'
 
 
@@ -225,12 +202,10 @@ def cek_library_genai():
 
 cek_library_genai()
 
-# Rahasia (GEMINI_API_KEY) hanya dimuat dari .env lewat python-dotenv (BAGIAN 1)
 
-# ---- Fakta firmware bersama (dipakai prompt Gemini & halaman Tentang) ----
+# Fakta firmware bersama (prompt Gemini dan halaman Tentang)
 LABEL_STATUS = {0: "AMAN", 1: "WASPADA", 2: "BAHAYA"}
 
-# Arti tiap kelas (dipakai prompt Gemini dan halaman Tentang)
 ARTI_KELAS = {
     0: "Kadar gas pada kondisi normal menurut model. Sistem tetap memantau.",
     1: "Ada peningkatan gas menurut model. Perlu pengecekan sumber kebocoran & ventilasi.",
@@ -283,9 +258,6 @@ MAKS_RIWAYAT_CHAT = 6       # jumlah pesan lama yang ikut dikirim (hemat kuota)
 MENIT_RINGKASAN = 30        # rentang ringkasan riwayat untuk konteks
 
 
-# =====================================================================
-# 1. KUNCI API & MODEL (dibaca dari .env setiap kali dipakai)
-# =====================================================================
 def ambil_api_key():
     # muat ulang .env (python-dotenv) supaya key yang baru diisi langsung terpakai tanpa restart
     muat_env()
@@ -317,14 +289,8 @@ def siap_dipakai():
     return all(ok for _, ok, _ in cek_kesiapan())
 
 
-# =====================================================================
-# 2. JALUR KEPUTUSAN MODEL (dibaca langsung dari model_gas.h firmware)
-# =====================================================================
-# Dipakai untuk MENJELASKAN prediksi. Status resmi tetap yang dikirim ESP32.
-# Pohon-pohon TIDAK disalin manual ke sini: file model_gas.h yang di-flash ke
-# ESP32 di-parse saat dibutuhkan, jadi penjelasan selalu sama dengan model di
-# firmware (Random Forest 100 pohon dengan voting, atau 1 decision tree).
-# Jika file berubah (model dilatih ulang), hasil parse otomatis diperbarui.
+# Pohon tidak disalin manual: model_gas.h firmware di-parse saat dibutuhkan, sehingga penjelasan
+# selalu sama dengan model di ESP32 dan ikut diperbarui bila model dilatih ulang.
 
 FILE_MODEL_ESP32 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "firmware_esp32", "templeOS_gasDetect_mqtt", "model_gas.h")
@@ -483,9 +449,6 @@ def deskripsi_model():
     return model["jenis"]
 
 
-# =====================================================================
-# 3. KONTEKS UNTUK LLM (hanya data yang benar-benar tersedia)
-# =====================================================================
 def _ringkas_riwayat(riwayat, sekarang, menit):
     batas = sekarang - menit * 60
     data = [d for d in riwayat if d.get("ts", 0) >= batas]
@@ -656,9 +619,6 @@ def bangun_konteks(snap, menit=MENIT_RINGKASAN):
     return "\n".join(baris)
 
 
-# =====================================================================
-# 4. PANGGIL GEMINI
-# =====================================================================
 INSTRUKSI_SISTEM = """Kamu adalah "templeOS Assistant", AI Safety Assistant pada dashboard pendeteksi
 kebocoran gas LPG (sensor MQ-2 + DHT11; model Random Forest berjalan di ESP32).
 
@@ -797,8 +757,7 @@ def tanya_gemini(pertanyaan, konteks, riwayat_chat):
         return {"ok": False, "kategori": "offline", "detik": 0,
                 "teks": "Terjadi masalah koneksi internet sehingga Gemini belum dapat dihubungi. Dashboard, MQTT/Serial, dan alarm ESP32 tetap berjalan normal."}
 
-    # Percakapan lama dikirim tanpa konteks lamanya (hemat token); konteks
-    # TERBARU selalu ditempel pada pertanyaan sekarang.
+    # Percakapan lama dikirim tanpa konteksnya (hemat token); konteks terbaru ditempel pada pertanyaan sekarang.
     isi = []
     for pesan in riwayat_chat[-MAKS_RIWAYAT_CHAT:]:
         peran = "user" if pesan["peran"] == "user" else "model"
@@ -827,13 +786,8 @@ def tanya_gemini(pertanyaan, konteks, riwayat_chat):
         return {"ok": False, "kategori": kategori, "teks": pesan, "detik": time.time() - mulai}
 
 
-#######################################################################
-#  BAGIAN 3 - BACKEND, PANGGILAN TELEGRAM, DAN DASHBOARD
-#######################################################################
+# Bagian 3: backend, panggilan Telegram, dan dashboard
 
-# =====================================================================
-# BACKEND: data, parser, failover MQTT<->Serial, CSV, Telegram
-# =====================================================================
 
 # Library Telegram bersifat opsional: jika belum terpasang, dashboard tetap jalan,
 # hanya fitur panggilan yang nonaktif (pesan penyebabnya tampil di Pengaturan).
@@ -859,16 +813,13 @@ except Exception as err_import:
     TELEGRAM_TERSEDIA = False
     PESAN_IMPORT_TELEGRAM = str(err_import)
 
-# =====================================================================
-# 1. KONFIGURASI
-# =====================================================================
 FILE_CONFIG = os.path.join(FOLDER_PROYEK, "config.json")
 FOLDER_DATA = os.path.join(FOLDER_PROYEK, "data")
 
 ADC_MAKS = 4095  # ADC ESP32 12-bit
 
 CONFIG_DEFAULT = {
-    # ---- MQTT (jalur utama) ----
+    # MQTT (jalur utama)
     "mqtt_aktif": True,
     "mqtt_broker": "broker.hivemq.com",
     "mqtt_port": 1883,
@@ -878,23 +829,23 @@ CONFIG_DEFAULT = {
     "mqtt_topik_status": "templeOS/gas/koneksi",
     "mqtt_timeout_detik": 5,
 
-    # ---- Serial USB (jalur cadangan) ----
+    # Serial USB (jalur cadangan)
     "serial_aktif": True,
     "serial_port": "AUTO",
     "serial_baudrate": 115200,
     "serial_timeout_detik": 5,
 
-    # ---- Tampilan ----
+    # Tampilan
     "tema": "gelap",
     "interval_refresh_detik": 1,
     "durasi_grafik_menit": 60,
     "batas_adc_waspada": 336,
     "batas_adc_bahaya": 1762,
 
-    # ---- Penyimpanan ----
+    # Penyimpanan
     "simpan_csv": True,
 
-    # ---- Panggilan Telegram saat WASPADA & BAHAYA ----
+    # Panggilan Telegram saat WASPADA & BAHAYA
     "telegram_aktif": False,
     "telegram_target": "",
     "telegram_audio": "peringatan_bahaya.mp3",       # suara untuk BAHAYA
@@ -903,7 +854,7 @@ CONFIG_DEFAULT = {
     "telegram_kirim_pesan": True,
 }
 
-# Kredensial Telegram dibaca dari file .env (JANGAN disimpan di config.json / kode)
+# Kredensial Telegram dari .env, bukan config.json atau kode
 TG_API_ID = os.getenv("TG_API_ID", "").strip()
 TG_API_HASH = os.getenv("TG_API_HASH", "").strip()
 TG_SESSION_NAME = os.getenv("TG_SESSION_NAME", "iot_telegram_call").strip()
@@ -934,9 +885,6 @@ def simpan_config(config):
         print("[CONFIG] Gagal menyimpan:", err)
 
 
-# =====================================================================
-# 2. PARSER DATA
-# =====================================================================
 POLA_TEKS_LAMA = re.compile(
     r"Gas:\s*(\d+)\s*\|\s*Suhu:\s*(-?[\d.]+)\s*C\s*\|\s*RH:\s*([\d.]+)%\s*->\s*AI:\s*\w+\s*\((\d)\)"
 )
@@ -1003,11 +951,8 @@ def baca_baris_serial(baris):
     return None
 
 
-# [BARU] Laporan kerusakan sensor. Firmware mengirim paket tanpa prediksi saat
-# MQ-2 tidak terbaca ("error":"MQ2_TIDAK_TERBACA") atau saat DHT11 tidak valid
-# (suhu/rh = null). Paket itu TIDAK menjadi data/prediksi/riwayat (rapikan_data
-# tetap menolaknya); hanya dicatat agar UI & Assistant bisa membedakan
-# "sensor rusak" dari "ESP32 tidak mengirim apa pun".
+# Laporan kerusakan sensor (MQ-2 tidak terbaca atau DHT11 null). Paket itu bukan data/prediksi dan tetap
+# ditolak rapikan_data; dicatat agar UI dan Assistant bisa membedakan sensor rusak dari ESP32 yang diam.
 def baca_laporan_sensor(teks):
     """Kembalikan dict laporan kerusakan sensor dari satu pesan, atau None."""
     try:
@@ -1040,9 +985,6 @@ def catat_laporan_sensor(state, teks, sumber):
         tambah_notifikasi(state, "bahaya", f"ESP32 melaporkan kerusakan sensor: {ket}")
 
 
-# =====================================================================
-# 3. STATE & FAILOVER
-# =====================================================================
 KOLOM_CSV = ["waktu", "gas", "gas_persen", "suhu", "kelembapan", "status", "label", "sumber", "boot", "seq"]
 
 
@@ -1068,7 +1010,7 @@ def buat_state(config):
             "pesan": "Belum terhubung",
         },
         "data_terakhir": None,
-        "laporan_sensor": None,   # [BARU] laporan kerusakan sensor terakhir dari ESP32
+        "laporan_sensor": None,   # laporan kerusakan sensor terakhir dari ESP32
         "riwayat": deque(maxlen=7200),
         "notifikasi": deque(maxlen=100),
         "seq_terakhir": None,
@@ -1207,9 +1149,6 @@ def ambil_snapshot(state, dengan_riwayat=True):
         }
 
 
-# =====================================================================
-# 4. KONEKSI MQTT (jalur utama)
-# =====================================================================
 def mqtt_saat_terhubung(client, state, flags, reason_code, properties):
     cfg = state["config"]
     if reason_code.is_failure:
@@ -1301,9 +1240,6 @@ def hentikan_mqtt(state):
             pass
 
 
-# =====================================================================
-# 5. KONEKSI SERIAL (jalur cadangan)
-# =====================================================================
 KATA_KUNCI_ESP32 = [
     "CP210", "CH340", "CH341", "CH343", "CH910", "SILICON LABS",
     "WCH", "USB-SERIAL", "USB SERIAL", "USB JTAG", "FTDI",
@@ -1392,9 +1328,6 @@ def jalankan_serial(state):
                 catat_laporan_sensor(state, teks_baris.strip(), "SERIAL")
 
 
-# =====================================================================
-# 6. PANGGILAN TELEGRAM SAAT BAHAYA
-# =====================================================================
 VOLUME_GAIN = 2.0
 RING_TIMEOUT = 30
 PLAY_SECONDS = 30   # batas putar; audio peringatan ±22 detik
@@ -1657,19 +1590,12 @@ def cek_perlu_panggilan(state):
             state["telegram"]["turun_sejak"] = None
 
 
-# =====================================================================
-# 7. PEMANTAU
-# =====================================================================
 def jalankan_pemantau(state):
     while True:
         perbarui_metode(state)
         cek_perlu_panggilan(state)
         time.sleep(0.5)
 
-
-# =====================================================================
-# UI: tema (Dark/Light) & CSS offline
-# =====================================================================
 
 TEMA = {
     "gelap": {
@@ -2377,9 +2303,6 @@ code, pre, .t-mono {font-family: var(--mono) !important;}
 """
 
 
-# =====================================================================
-# MASKOT: robot templeOS (SVG inline, animasi CSS; ekspresi mengikuti status gas)
-# =====================================================================
 _MOOD_ROBOT = {"aman": "#22d3ee", "waspada": "#fbbf24", "bahaya": "#f87171", "tidur": "#64748b"}
 
 
@@ -2458,7 +2381,6 @@ def svg_robot(mood="aman", lebar=120, kunci="r", pose="lambai"):
     )
 
 
-# Robot maskot vektor (SVG inline, beranimasi lewat CSS di bawah; tanpa gambar/CDN).
 _WARNA_MATA = {"aman": "#3fd9ff", "waspada": "#fbbf24", "bahaya": "#f87171"}
 
 
@@ -2478,7 +2400,7 @@ def svg_robot3(pose="lambai", lebar=220, mood="aman", k="r", kepala=False, anima
                 f'<path d="M169 128q14-26 28 0" stroke="{wm}" stroke-width="8" fill="none" stroke-linecap="round"/>')
         mulut = f'<path d="M137 144q13 13 26 0" stroke="{wm}" stroke-width="5" fill="none" stroke-linecap="round"/>'
     u = lambda n: f"{n}{k}"
-    # ---- lengan kiri (sisi kiri gambar), tangan kanan sesuai pose
+    # lengan kiri (sisi kiri gambar), tangan kanan sesuai pose
     lengan_kiri = (
         f'<g class="rb-kiri"><path d="M96 238q-26 12-30 42" stroke="#9ec3f5" stroke-width="22" fill="none" stroke-linecap="round"/>'
         f'<path d="M96 238q-26 12-30 42" stroke="url(#{u("wb")})" stroke-width="17" fill="none" stroke-linecap="round"/>'
@@ -2529,29 +2451,21 @@ def svg_robot3(pose="lambai", lebar=220, mood="aman", k="r", kepala=False, anima
         '</defs>'
         '<ellipse class="rb-sombra" cx="150" cy="331" rx="66" ry="8" fill="rgba(30,80,200,.22)"/>'
         '<g class="rb-badan">'
-        # kaki
         f'<rect x="112" y="296" width="34" height="26" rx="13" fill="url(#{u("bb")})"/><rect x="154" y="296" width="34" height="26" rx="13" fill="url(#{u("bb")})"/>'
-        # badan
         f'<path d="M104 222q-8 0-8 12v36q0 32 54 32t54-32v-36q0-12-8-12z" fill="url(#{u("wb")})" stroke="#a9c6f3" stroke-width="2"/>'
         f'<ellipse cx="150" cy="224" rx="40" ry="9" fill="url(#{u("bb")})"/>'
-        # bahu
         f'<circle cx="98" cy="240" r="15" fill="url(#{u("bb")})" stroke="#9ec3f5" stroke-width="2"/><circle cx="202" cy="240" r="15" fill="url(#{u("bb")})" stroke="#9ec3f5" stroke-width="2"/>'
-        # lencana dada
         f'<path d="M150 242l17 6v17c0 13-8 21-17 25-9-4-17-12-17-25v-17z" fill="url(#{u("sh")})" stroke="#bfe3ff" stroke-width="2"/>'
         '<path d="M150 252v22M139 263h22" stroke="#fff" stroke-width="4" stroke-linecap="round"/>'
         f'{lengan_kiri}'
-        # leher
         f'<rect x="132" y="184" width="36" height="16" rx="7" fill="#b7cff3"/>'
         # kepala (berayun halus)
         '<g class="rb-kepala">'
-        # cangkang
         f'<rect x="62" y="52" width="176" height="136" rx="62" fill="url(#{u("wb")})" stroke="#a9c6f3" stroke-width="2.5"/>'
         '<path d="M96 60q16-20 36-2M168 58q20-18 36 2" stroke="#3b9cf0" stroke-width="9" fill="none" stroke-linecap="round"/>'
         '<ellipse cx="118" cy="66" rx="34" ry="7" fill="#fff" opacity=".8" transform="rotate(-10 118 66)"/>'
-        # earcup
         f'<circle cx="56" cy="124" r="24" fill="url(#{u("bb")})" stroke="#2a7fe0" stroke-width="2"/><circle cx="56" cy="124" r="14" fill="url(#{u("ec")})"/><circle cx="56" cy="124" r="6" fill="#fff" opacity=".9"/>'
         f'<circle cx="244" cy="124" r="24" fill="url(#{u("bb")})" stroke="#2a7fe0" stroke-width="2"/><circle cx="244" cy="124" r="14" fill="url(#{u("ec")})"/><circle cx="244" cy="124" r="6" fill="#fff" opacity=".9"/>'
-        # visor
         f'<rect x="78" y="76" width="144" height="98" rx="44" fill="url(#{u("vg")})"/>'
         f'<rect x="78" y="76" width="144" height="98" rx="44" fill="none" stroke="{wm}" stroke-opacity=".35" stroke-width="2"/>'
         '<path d="M96 88q54-14 108 0" stroke="#fff" stroke-opacity=".14" stroke-width="6" fill="none" stroke-linecap="round"/>'
@@ -2633,10 +2547,6 @@ def pasang_tema(nama_tema):
     st.markdown(CSS.replace("VARIABEL", variabel), unsafe_allow_html=True)
 
 
-# =====================================================================
-# UI: komponen (HTML kartu, grafik)
-# =====================================================================
-
 FONT_PLOT = "Segoe UI, system-ui, sans-serif"
 KONFIG_PLOT = {"displayModeBar": False, "responsive": True, "scrollZoom": False}
 STATUS_LABEL_URUT = ["AMAN", "WASPADA", "BAHAYA"]
@@ -2650,9 +2560,6 @@ def esc(x):
     return x if isinstance(x, Html) else html.escape(str(x))
 
 
-# =====================================================================
-# Ikon SVG inline (tanpa font/CDN)
-# =====================================================================
 PATH_IKON = {
     "api": '<path d="M12 3c.8 3 4.5 5.2 4.5 9.6a4.5 4.5 0 0 1-9 0c0-1.9.9-3.4 1.9-4.4.3 1.5 1.1 2.4 1.9 2.8.4-2.8-.6-5.3.7-8z"/>',
     "suhu": '<path d="M14 14.76V4.5a2 2 0 0 0-4 0v10.26a4 4 0 1 0 4 0z"/><path d="M12 17.5v-6"/>',
@@ -2692,9 +2599,6 @@ def ikon(nama, tebal=2):
     )
 
 
-# =====================================================================
-# Helper umum
-# =====================================================================
 def transparan(hex_warna, persen):
     return f"color-mix(in srgb, {hex_warna} {persen}%, transparent)"
 
@@ -2781,9 +2685,6 @@ def html_status_kesiapan(w, daftar):
     return html_daftar(baris)
 
 
-# =====================================================================
-# Kartu-kartu dashboard
-# =====================================================================
 def html_pil_koneksi(w, snap):
     metode = snap["metode"]
     if metode == "MQTT":
@@ -3050,9 +2951,6 @@ def html_matriks(w, matriks):
     return isi + "</div>"
 
 
-# =====================================================================
-# Grafik Plotly
-# =====================================================================
 MAKS_TITIK_GRAFIK = 240
 
 
@@ -3249,10 +3147,6 @@ def grafik_donat(w, jumlah):
     return fig
 
 
-# =====================================================================
-# UI: navigasi
-# =====================================================================
-
 # (kunci halaman, label sidebar, label mobile, ikon Material bawaan Streamlit)
 MENU = [
     ("Dashboard", "Dashboard", "Home", ":material/dashboard:"),
@@ -3290,7 +3184,7 @@ def pasang_navigasi(state, daftar_halaman):
     if st.session_state.halaman not in daftar_halaman:
         st.session_state.halaman = "Dashboard"
 
-    # ---- Sidebar desktop ----
+    # Sidebar desktop
     with st.sidebar:
         st.markdown(
             '<div class="t-logo-side">' + svg_logo(80) +
@@ -3312,7 +3206,7 @@ def pasang_navigasi(state, daftar_halaman):
     pasang_tema(st.session_state.tema)
     st.session_state["_tema_terpasang"] = st.session_state.tema
 
-    # ---- Bar sticky HP ----
+    # Bar sticky HP
     with st.container(key="nav_mobile_wrap"):
         kolom = st.columns(len(MENU) + 1)
         for i, (kunci, _, label_m, ikon_m) in enumerate(MENU):
@@ -3326,10 +3220,6 @@ def pasang_navigasi(state, daftar_halaman):
                       icon=":material/light_mode:" if gelap else ":material/dark_mode:",
                       on_click=_cb_tombol_mobile, args=(state,))
 
-
-# =====================================================================
-# EVALUASI MODEL: metrik dari dataset & model nyata
-# =====================================================================
 
 FOLDER_REPO = os.path.dirname(FOLDER_PROYEK)
 FILE_DATASET = os.path.join(FOLDER_REPO, "model_ai", "DATASET_GAS_TEMPLEOS_700.csv")
@@ -3413,10 +3303,6 @@ def evaluasi():
     _cache.update(kunci=kunci, hasil=hasil)
     return hasil
 
-
-# =====================================================================
-# HALAMAN: Dashboard
-# =====================================================================
 
 def _kartu_grafik(judul, nama_ikon, warna_ikon, kanan, kunci, fig_fn, kunci_plot):
     with st.container(key=kunci):
@@ -3568,7 +3454,7 @@ def _isi_atas(state, nama_tema):
     lap = laporan_segar(snap)
     terakhir = snap["data_terakhir"]
 
-    # ---- Banner kondisi (urut prioritas keselamatan) ----
+    # Banner kondisi, urut prioritas keselamatan
     if data is not None and data["status"] == 2:
         st.markdown(html_banner_darurat(), unsafe_allow_html=True)
     if lap is not None:
@@ -3662,7 +3548,7 @@ def _isi_bawah(state, nama_tema):
     w = warna(nama_tema)
     data = data_segar(snap)
 
-    # ---- Aktuator + Koneksi & Sistem ----
+    # Aktuator + Koneksi & Sistem
     st.write("")
     a1, a2 = st.columns(2, gap="medium")
     with a1:
@@ -3752,10 +3638,6 @@ def halaman_dashboard(state, nama_tema):
     with kanan:
         panel_ai_dashboard(state, nama_tema)
 
-
-# =====================================================================
-# HALAMAN: Riwayat Data
-# =====================================================================
 
 LABELS = ["AMAN", "WASPADA", "BAHAYA"]
 
@@ -3849,10 +3731,6 @@ def halaman_riwayat(state, nama_tema):
     st.markdown(html_kartu("lonceng", "Log Notifikasi (sesi ini)", w["waspada"], html_notifikasi(w, snap["notifikasi"], 100)),
                 unsafe_allow_html=True)
 
-
-# =====================================================================
-# HALAMAN: AI Assistant
-# =====================================================================
 
 PERTANYAAN_CEPAT = [
     "Jelaskan status sistem saat ini",
@@ -3995,10 +3873,6 @@ def halaman_asisten(state, nama_tema):
                     st.session_state.chat_ai = []
                     st.rerun()
 
-
-# =====================================================================
-# HALAMAN: Pengaturan
-# =====================================================================
 
 OPSI_BAUD = [9600, 57600, 115200, 230400, 460800]
 OPSI_DURASI = [5, 10, 15, 30, 60, 120]
@@ -4153,10 +4027,6 @@ def halaman_pengaturan(state, nama_tema):
         _tab_tampilan(state, cfg)
 
 
-# =====================================================================
-# HALAMAN: Tentang Sistem
-# =====================================================================
-
 ALUR = [
     ("Akuisisi sensor", "MQ-2 (gas LPG, ADC 12-bit) dan DHT11 (suhu & kelembapan) dibaca ESP32 sekitar sekali per detik."),
     ("Preprocessing di ESP32", "Gas dirata-rata 30 sampel + EMA dan dikalibrasi titik nol udara bersih; DHT11 yang tidak valid ditandai, bukan diisi angka karangan."),
@@ -4306,10 +4176,6 @@ def halaman_tentang(state, nama_tema):
         _tab_panduan(w)
 
 
-# =====================================================================
-# TITIK MASUK
-# =====================================================================
-
 @st.cache_resource
 def siapkan_sistem():
     """Dibuat SEKALI per proses: state bersama + thread MQTT, Serial, dan pemantau."""
@@ -4339,13 +4205,9 @@ def jalankan():
     HALAMAN[st.session_state.halaman](state, st.session_state.tema)
 
 
-#######################################################################
-#  BAGIAN 4 - LOGIN TELEGRAM
-#######################################################################
-# Jalankan SEKALI:  python app.py login   (Python 3.12 di .venv)
-# Program menanyakan nomor HP & kode OTP, lalu membuat <TG_SESSION_NAME>.session.
-# Setelah itu dashboard bisa menelepon tanpa login ulang. Izin file .session dan
-# .env dikunci agar hanya akun Windows ini yang bisa membukanya.
+# Bagian 4: login Telegram
+# Dijalankan sekali: python app.py login (Python 3.12 di .venv). Setelah nomor HP dan kode OTP
+# dimasukkan, file <TG_SESSION_NAME>.session dibuat dan izin .session dan .env dikunci.
 
 def berhenti(pesan):
     print(f"\n[GAGAL] {pesan}\n")
@@ -4365,8 +4227,6 @@ def sedang_pakai_venv():
 
 def login_telegram():
     """Login akun Telegram dan simpan file sesi."""
-    # Python yang salah (3.14+ atau tanpa python-dotenv)? Jika .venv ada,
-    # jalankan ulang otomatis dengan Python .venv tersebut.
     python_salah = sys.version_info >= (3, 14) or not DOTENV_TERSEDIA
     if python_salah and not sedang_pakai_venv() and os.path.isfile(PYTHON_VENV):
         print(f"Python {sys.version.split()[0]} tidak cocok untuk login Telegram, "
@@ -4395,9 +4255,6 @@ def login_telegram():
         berhenti("Library pyrogram belum terpasang di Python ini.\n"
                  f"  {perintah_pip('-r requirements.txt')}")
 
-    # ---------------------------------------------------------------------
-    # 2. Baca & validasi kredensial dari .env (nilai TIDAK pernah dicetak)
-    # ---------------------------------------------------------------------
     siap, ket = status_env()
     if not siap:
         berhenti(ket)
@@ -4425,9 +4282,6 @@ def login_telegram():
           f"API Hash {keterangan_rahasia('TG_API_HASH')}")
     print("Masukkan nomor HP (format +62...) dan kode OTP saat diminta.\n")
 
-    # ---------------------------------------------------------------------
-    # 3. Login
-    # ---------------------------------------------------------------------
     sesi_sudah_ada = os.path.exists(file_sesi)
 
 
@@ -4459,9 +4313,6 @@ def login_telegram():
     except Exception as err:
         gagal_login("Login gagal: " + sensor(err, "TG_API_ID", "TG_API_HASH"))
 
-    # ---------------------------------------------------------------------
-    # 4. Kunci izin file rahasia
-    # ---------------------------------------------------------------------
     for path in (file_sesi, FILE_ENV):
         ok, pesan = amankan_izin_file(path)
         print(f"[{'AMAN' if ok else 'PERHATIAN'}] {os.path.basename(path)}: {pesan}")
