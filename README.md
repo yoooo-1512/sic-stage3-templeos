@@ -1,6 +1,6 @@
 # templeOS - Smart Gas Leakage Detection System
 
-Samsung Innovation Campus Batch 8 — Stage 3
+Samsung Innovation Campus Batch 8 - Stage 3
 
 Sistem pendeteksi kebocoran gas LPG: ESP32 + MQ-2 + DHT11 + OLED dengan model AI yang berjalan
 di perangkat, dashboard Streamlit, panggilan Telegram, dan AI Assistant (Google Gemini).
