@@ -1,11 +1,6 @@
-// Kode Utama Smart Gas Detector AI (First-Time WiFi Setup + MQ-2 + DHT11 + OLED + LED + Buzzer + MQTT)
-// File pendukung wajib dalam 1 folder: "konfigurasi.h", "model_gas.h", dan "portal_html.h"
-//
-// Alur inti (berjalan lokal di ESP32, TIDAK butuh Wi-Fi/internet/broker):
-//   MQ-2 + DHT11 -> validasi -> predict_gas() (Random Forest, model_gas.h) -> LED/buzzer/OLED -> JSON USB Serial
-// Wi-Fi, portal setup (templeOS-Setup), dan MQTT hanya jalur tambahan dan dikelola non-blocking
-// (Wi-Fi/portal dan MQTT masing-masing di task FreeRTOS core 0), sehingga putusnya Wi-Fi/broker
-// tidak menghentikan deteksi. File pendukung: "portal_html.h" (halaman portal).
+// Smart Gas Detector: MQ-2 + DHT11 + Random Forest (model_gas.h).
+// Made with Love by templeOS
+
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
@@ -28,7 +23,7 @@
 #define PIN_MQ2         34
 #define PIN_DHT         4
 #define TIPE_DHT        DHT11
-#define PIN_TOMBOL_BOOT 0   // Tombol BOOT ESP32: tekan = buka portal + tampilkan sandi di OLED 30 dtk, tahan 10 dtk = hapus Wi-Fi
+#define PIN_TOMBOL_BOOT 0
 
 #define PIN_LED_HIJAU   23
 #define PIN_LED_KUNING  5
@@ -42,23 +37,19 @@
 const char* mqtt_client_id = "ESP32_SmartGas_TempleOS";
 const char* ap_setup_ssid  = "templeOS-Setup";
 
-// Durasi pemanasan awal sensor MQ-2 sebelum deteksi aktif (120 detik = 2 menit)
 const int WAKTU_PREHEAT_DETIK = 60;
 
-// Interval pengiriman data MQTT & Serial JSON ke dashboard serta jeda reconnect
 const unsigned long INTERVAL_KIRIM_DATA     = 500;
 const unsigned long INTERVAL_RECONNECT_MQTT = 5000;
 const unsigned long INTERVAL_RECONNECT_WIFI = 15000;
 
-// Validasi sensor (bukan penentu kelas gas; kelas tetap dari model_gas.h)
-// - DHT11 dianggap tidak valid jika tidak ada pembacaan sukses selama 15 detik.
-// - MQ-2 dianggap tidak terbaca jika rata-rata ADC mentah < 50 selama 3 pembacaan berturut-turut.
-//   Saat udara bersih sensor ini terbaca ~1149, jadi nilai ~0 berarti kabel AO/daya MQ-2 terlepas.
+// DHT11 tidak valid jika tidak ada pembacaan sukses selama 15 detik.
+// MQ-2 dianggap terlepas jika ADC mentah < 50 tiga kali berturut-turut (udara bersih terbaca ~1149).
 const unsigned long BATAS_UMUR_DHT_MS = 15000;
 const float BATAS_ADC_MQ2_PUTUS       = 50.0f;
 const int   JUMLAH_BACA_MQ2_PUTUS     = 3;
 
-// Kode status internal untuk aktuator/OLED saat tidak ada prediksi yang sah (sensor MQ-2 gagal).
+// Status saat MQ-2 gagal, bukan kelas dari model.
 const int STATUS_SENSOR_ERROR = -1;
 
 WiFiClient espClient;
@@ -68,42 +59,35 @@ Preferences prefs;
 DHT dht(PIN_DHT, TIPE_DHT);
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
-// Titik nol udara bersih sensor baru (~1149 + sedikit toleransi noise)
+// Pembacaan ADC MQ-2 pada udara bersih, dipakai sebagai titik nol.
 const float BASELINE_UDARA_BERSIH = 1149.0f;
 
 float gas_ema = 0.0f;
 bool ema_siap = false;
 
-// Penyimpan nilai terakhir DHT11 (karena DHT11 idealnya dibaca tiap 2 detik)
 float suhu_c = NAN;
 float kelembapan_rh = NAN;
 unsigned long waktu_baca_dht = 0;
-unsigned long waktu_dht_valid = 0;   // millis() pembacaan DHT11 sukses terakhir (0 = belum pernah)
+unsigned long waktu_dht_valid = 0;   // 0 = belum pernah sukses
 
-// Status validitas MQ-2
-float gas_mentah_rata = 0.0f;        // rata-rata ADC mentah pembacaan terakhir (sebelum kalibrasi nol)
+float gas_mentah_rata = 0.0f;
 int hitung_mq2_putus = 0;
 uint8_t hitung_kedip_error = 0;
 
-// Status Wi-Fi non-blocking (dikelola task portal di core 0)
-volatile bool portal_wifi_aktif = false;   // true selama AP setup/pemulihan terbuka
+volatile bool portal_wifi_aktif = false;
 bool wifi_terhubung_sebelumnya = false;
 unsigned long waktu_coba_wifi = 0;
-bool oled_ok = false;                      // false bila OLED tidak terdeteksi
-unsigned long waktu_tampil_info = 0;       // layar kode setup/info tampil sampai millis() ini
-// Layar info Wi-Fi (nama AP + sandi) di OLED: sementara saja (boot / setelah BOOT ditekan).
-// Layar info Wi-Fi hanya tampil SEMENTARA (saat boot & setelah tombol BOOT ditekan), bukan terus-menerus.
+bool oled_ok = false;
+unsigned long waktu_tampil_info = 0;
 bool perluLayarSetup() { return portal_wifi_aktif && millis() < waktu_tampil_info; }
-volatile bool mode_usb = false;   // true bila Wi-Fi putus >= 60 dtk: komunikasi data beralih ke Serial USB
+volatile bool mode_usb = false;   // Wi-Fi putus >= 60 detik
 bool boot_tahan_10 = false;
-int terakhir_status = 0;                   // nilai terakhir loop() untuk layar setup instan
+int terakhir_status = 0;
 int terakhir_gas = 0;
 float terakhir_suhu = NAN;
 
 #if PAKAI_WIFI
-// Paket telemetri yang diserahkan loop() ke task MQTT (core 0).
-// MQTT berjalan di task terpisah agar connect/reconnect yang blocking (DNS/TCP ke broker)
-// tidak pernah menghentikan pembacaan sensor, inferensi, OLED, LED, dan buzzer di loop().
+// Connect MQTT bersifat blocking, jadi loop() hanya menitipkan paket ke task MQTT.
 struct PaketMQTT {
   char data[240];
   char status[16];
@@ -118,7 +102,6 @@ volatile bool mqtt_terhubung = false;
 portMUX_TYPE kunci_paket_mqtt = portMUX_INITIALIZER_UNLOCKED;
 #endif
 
-// Variabel telemetri, status aktuator, dan penerimaan perintah Serial
 uint32_t boot_id = 0;
 unsigned long seq_num = 0;
 unsigned long waktu_kirim_data = 0;
@@ -126,7 +109,6 @@ unsigned long waktu_tekan_boot = 0;
 bool status_beep_waspada = false;
 String buffer_serial = "";
 
-// 30x oversampling + EMA + kalibrasi titik nol agar ruangan normal terbaca 0
 int bacaGasStabil() {
   long total = 0;
   for (int i = 0; i < 30; i++) {
@@ -141,7 +123,6 @@ int bacaGasStabil() {
     gas_ema = rata_baru;
     ema_siap = true;
   } else {
-    // Responsif: naik/turun hampir langsung mengikuti sensor (dulu 0.60 sehingga nilai turun bertahap)
     gas_ema = (0.15f * gas_ema) + (0.85f * rata_baru);
   }
 
@@ -159,7 +140,6 @@ void perbaruiDHT11() {
     float t = dht.readTemperature();
     float h = dht.readHumidity();
 
-    // Validasi rentang fisik DHT11 (0-50 C, 20-95 %RH; diberi sedikit toleransi)
     if (!isnan(t) && !isnan(h) && t > -10.0f && t < 70.0f && h >= 0.0f && h <= 100.0f) {
       suhu_c = t;
       kelembapan_rh = h;
@@ -168,12 +148,10 @@ void perbaruiDHT11() {
   }
 }
 
-// true jika ada pembacaan DHT11 sukses dalam BATAS_UMUR_DHT_MS terakhir
 bool dhtValid() {
   return waktu_dht_valid != 0 && (millis() - waktu_dht_valid) <= BATAS_UMUR_DHT_MS;
 }
 
-// Memperbarui status MQ-2: tidak terbaca jika ADC mentah ~0 beberapa kali berturut-turut
 bool mq2Valid() {
   if (gas_mentah_rata < BATAS_ADC_MQ2_PUTUS) {
     if (hitung_mq2_putus < JUMLAH_BACA_MQ2_PUTUS) hitung_mq2_putus++;
@@ -183,12 +161,6 @@ bool mq2Valid() {
   return hitung_mq2_putus < JUMLAH_BACA_MQ2_PUTUS;
 }
 
-// Inferensi saat DHT11 tidak valid.
-// Model Random Forest (model_gas.h) memakai 3 fitur: gas, suhu, kelembapan. Mengisi suhu/RH dengan
-// satu nilai karangan (dulu 30 C / 65 %) membuat model TIDAK PERNAH menghasilkan BAHAYA, karena di
-// dataset semua data BAHAYA terekam pada suhu >= 32.3 C. Agar sensor yang gagal tidak menghasilkan
-// status aman/rendah yang keliru, model dijalankan pada beberapa titik suhu/RH dalam rentang dataset
-// (suhu 25.9-37.4 C, RH 48-80 %) dan kelas paling berbahaya yang dipilih. Kelas tetap 100% keluaran model.
 int prediksiTanpaDHT(float gas) {
   const float GRID_SUHU[] = {26.0f, 28.0f, 30.0f, 32.0f, 34.0f, 36.0f};
   const float GRID_RH[]   = {48.0f, 56.0f, 64.0f, 72.0f, 80.0f};
@@ -203,34 +175,20 @@ int prediksiTanpaDHT(float gas) {
   return kelas_maks;
 }
 
-// ============================================================================
-// WI-FI MANAGER templeOS - portal lokal + penyimpanan multi-jaringan (NVS)
-//
-// Arsitektur (lihat juga portal_html.h):
-//  * Setup/Recovery Mode : ESP32 membuka AP "templeOS-Setup" (TERBUKA, tanpa password panjang) + DNS
-//    captive portal -> halaman setup di http://192.168.4.1. Perubahan Wi-Fi wajib kode 8 angka (klien AP: sandi WPA2)
-//    yang tampil di OLED (hanya orang di dekat alat yang bisa membacanya).
-//  * Connected Mode      : web server yang sama tetap hidup di IP rumah / http://templeos.local
-//    (perubahan Wi-Fi juga wajib kode).
-//  * Semua pekerjaan Wi-Fi/web berjalan di task FreeRTOS terpisah (core 0), SAMA seperti task MQTT.
-//    loop() di core 1 (sensor -> model -> aktuator -> OLED -> Serial) tidak pernah menunggu portal.
-//  * Kredensial: hanya disimpan SETELAH koneksi berhasil; jaringan lama tidak dihapus bila yang baru
-//    gagal; password tidak pernah dikirim ke browser dan tidak pernah dicetak ke Serial/log.
-// ============================================================================
 #if PAKAI_WIFI
 
 #define MAKS_JARINGAN 5
 #ifndef PORTAL_BUTUH_KODE
-#define PORTAL_BUTUH_KODE 1      // 1 = akses lewat jaringan rumah wajib kode setup; 0 = tanpa kode
+#define PORTAL_BUTUH_KODE 1
 #endif
 #define FW_VERSI "portal-1.0"
 #define HOSTNAME_PERANGKAT "templeos"
 
 const unsigned long BATAS_KANDIDAT_MS  = 15000;    // batas waktu satu percobaan koneksi baru
-const unsigned long BATAS_PEMULIHAN_MS = 10000;   // belum terhubung 10 dtk -> AP setup dibuka (dan tetap terbuka selama belum terhubung)
-const unsigned long BATAS_IDLE_AP_MS   = 600000;   // AP ditutup bila 10 menit tanpa akses (hanya jika sudah ada jaringan tersimpan)
-const unsigned long JEDA_TUTUP_AP_MS   = 25000;    // AP tetap hidup sebentar setelah sukses agar browser melihat hasil
-const unsigned long LAMA_KUNCI_KODE_MS = 60000;    // kunci 60 dtk setelah 5 kali salah kode
+const unsigned long BATAS_PEMULIHAN_MS = 10000;
+const unsigned long BATAS_IDLE_AP_MS   = 600000;
+const unsigned long JEDA_TUTUP_AP_MS   = 25000;
+const unsigned long LAMA_KUNCI_KODE_MS = 60000;
 
 struct JaringanTersimpan {
   char ssid[33];
@@ -238,8 +196,8 @@ struct JaringanTersimpan {
 };
 JaringanTersimpan daftar_wifi[MAKS_JARINGAN];   // indeks 0 = jaringan yang terakhir berhasil
 int jumlah_wifi = 0;
-int idx_coba = 0;                               // giliran percobaan jaringan tersimpan berikutnya
-char kode_setup[9] = "";                        // sandi AP & kode portal: 8 angka (tampil sementara di OLED); tersimpan di NVS
+int idx_coba = 0;
+char kode_setup[9] = "";   // 8 angka: sandi AP dan kode portal
 
 enum { KND_KOSONG = 0, KND_MEMUTUS, KND_PROSES, KND_BERHASIL, KND_GAGAL };
 uint8_t kandidat_status = KND_KOSONG;
@@ -259,7 +217,6 @@ unsigned long waktu_scan_mulai = 0;
 unsigned long kunci_kode_hingga = 0;
 uint8_t gagal_kode = 0;
 
-// Perintah dari loop() (core 1) ke task portal (core 0). Diakses lewat kunci_info.
 volatile bool perintah_buka_portal = false;
 volatile bool perintah_reset_wifi = false;
 volatile bool serial_kandidat_baru = false;
@@ -272,10 +229,9 @@ char info_ip[16] = "";
 WebServer server(80);
 DNSServer dns;
 
-// ---------- penyimpanan NVS ----------
 void buatKodeSetupBaru() {
   char baru[9];
-  snprintf(baru, sizeof(baru), "%08lu", 10000000UL + (unsigned long)(esp_random() % 90000000UL));   // 8 angka = minimum WPA2
+  snprintf(baru, sizeof(baru), "%08lu", 10000000UL + (unsigned long)(esp_random() % 90000000UL));   // 8 angka = panjang minimum sandi WPA2
   portENTER_CRITICAL(&kunci_info);
   memcpy(kode_setup, baru, sizeof(baru));
   portEXIT_CRITICAL(&kunci_info);
@@ -302,8 +258,6 @@ void simpanDaftarWiFi() {
   prefs.end();
 }
 
-// Memuat daftar jaringan. Kredensial tunggal versi lama (namespace "templeos": ssid/pass) diimpor
-// SEKALI sebagai jaringan pertama; data lama tidak dihapus (aman bila firmware lama dipasang kembali).
 void muatDaftarWiFi() {
   jumlah_wifi = 0;
   prefs.begin("tos_wifi", false);
@@ -322,7 +276,7 @@ void muatDaftarWiFi() {
   }
   char kode[9] = "";
   prefs.getString("kode", kode, sizeof(kode));
-  bool kode_valid = (strlen(kode) == 8);   // kode lama (4 angka) otomatis diganti kode 8 angka
+  bool kode_valid = (strlen(kode) == 8);   // kode lama 4 angka diganti
   if (kode_valid) memcpy(kode_setup, kode, sizeof(kode_setup));
   prefs.end();
   if (!kode_valid) buatKodeSetupBaru();
@@ -346,7 +300,6 @@ void muatDaftarWiFi() {
   }
 }
 
-// Jaringan yang BERHASIL dipakai dipindah ke urutan pertama; bila penuh, yang tertua dibuang.
 void catatBerhasil(const char* ssid, const char* pass) {
   int idx = -1;
   for (int i = 0; i < jumlah_wifi; i++) {
@@ -377,7 +330,6 @@ void hapusSemuaJaringan() {
   simpanDaftarWiFi();
 }
 
-// ---------- info untuk OLED (dibaca loop() di core 1) ----------
 void perbaruiInfoOLED() {
   char s[33] = "";
   char ip[16] = "";
@@ -399,7 +351,6 @@ void ambilInfoOLED(char* s, char* ip, char* kode) {
   portEXIT_CRITICAL(&kunci_info);
 }
 
-// ---------- event Wi-Fi: alasan gagal & penanda "dapat IP" ----------
 void saatEventWiFi(WiFiEvent_t event, WiFiEventInfo_t info) {
   if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
     got_ip_event = true;
@@ -417,20 +368,18 @@ const char* kodeAlasan(uint8_t r) {
 }
 
 void mulaiBeginWiFi(const char* ssid, const char* pass) {
-  // Default core: hanya WPA2 ke atas. Jaringan terbuka & WPA lama tetap boleh dipakai bila pengguna memilihnya.
   WiFi.setMinSecurity(pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN);
   WiFi.begin(ssid, pass);
 }
 
-// ---------- AP setup/pemulihan ----------
 void bukaAP() {
   if (ap_aktif) {
     waktu_aktivitas_ap = millis();
     return;
   }
   WiFi.mode(WIFI_AP_STA);
-  WiFi.setAutoReconnect(false);   // STA yang terus mencari jaringan membuat AP tidak stabil/tak terlihat; percobaan diatur manual
-  if (!WiFi.softAP(ap_setup_ssid, kode_setup, 1, 0, 3)) {   // WPA2: sandi = kode 8 angka (tampil di OLED saat BOOT ditekan)
+  WiFi.setAutoReconnect(false);   // reconnect STA otomatis membuat AP tidak stabil
+  if (!WiFi.softAP(ap_setup_ssid, kode_setup, 1, 0, 3)) {
     Serial.println(F("{\"info\":\"AP_GAGAL\"}"));
     return;
   }
@@ -441,7 +390,7 @@ void bukaAP() {
   waktu_aktivitas_ap = millis();
   waktu_tutup_ap = 0;
   Serial.printf("{\"info\":\"PORTAL_WIFI_AKTIF\",\"ap\":\"%s\",\"ip\":\"%s\"}\n", ap_setup_ssid, WiFi.softAPIP().toString().c_str());
-  if (!oled_ok) {   // tanpa OLED kode tidak terbaca: tampilkan lewat Serial agar perangkat tetap bisa diatur
+  if (!oled_ok) {   // tanpa OLED, Serial satu-satunya cara membaca kode
     Serial.printf("{\"info\":\"KODE_SETUP\",\"kode\":\"%s\"}\n", kode_setup);
   }
 }
@@ -458,7 +407,6 @@ void tutupAP() {
   Serial.println(F("{\"info\":\"PORTAL_WIFI_TUTUP\"}"));
 }
 
-// ---------- percobaan koneksi baru ("kandidat") ----------
 bool mulaiKandidat(const char* ssid, const char* pass, bool buka_ap) {
   if (kandidat_status == KND_MEMUTUS || kandidat_status == KND_PROSES) return false;
   strlcpy(kandidat_ssid, ssid, sizeof(kandidat_ssid));
@@ -468,7 +416,7 @@ bool mulaiKandidat(const char* ssid, const char* pass, bool buka_ap) {
   waktu_tutup_ap = 0;
   if (buka_ap) bukaAP();   // agar hasil tetap terlihat walau HP kehilangan jaringan rumah
   if (WiFi.status() == WL_CONNECTED) {
-    WiFi.disconnect(false, false, 0);   // putus dulu supaya keberhasilan benar-benar dari percobaan ini
+    WiFi.disconnect(false, false, 0);   // putus dulu agar hasil berasal dari percobaan ini
     kandidat_status = KND_MEMUTUS;
   } else {
     got_ip_event = false;
@@ -481,16 +429,13 @@ bool mulaiKandidat(const char* ssid, const char* pass, bool buka_ap) {
   return true;
 }
 
-// ---------- handler HTTP ----------
 void catatAktivitas() { waktu_aktivitas_ap = millis(); }
 
 bool viaAP() { return ap_aktif && server.client().localIP() == WiFi.softAPIP(); }
 
-// Klien AP (sudah memakai sandi WPA2) langsung dipercaya; klien jaringan rumah harus mengirim kode 8 angka dari OLED
-// untuk mengubah Wi-Fi atau melihat daftar jaringan tersimpan. 5 kali salah -> dikunci 60 detik.
 bool otorisasi(bool hitung_gagal) {
 #if PORTAL_BUTUH_KODE
-  if (viaAP()) return true;   // klien AP sudah lolos sandi WPA2 (kode yang sama)
+  if (viaAP()) return true;
   if (millis() < kunci_kode_hingga) return false;
   if (!server.hasArg("pin")) return false;
   if (server.arg("pin") == kode_setup) {
@@ -596,7 +541,7 @@ void tanganiStatus() {
   s += jumlah_wifi;
   s += F(",\"maks\":");
   s += MAKS_JARINGAN;
-  if (terbuka) {   // daftar SSID (bukan password) hanya untuk klien yang sah
+  if (terbuka) {   // hanya SSID, tanpa password
     s += F(",\"tersimpan\":[");
     for (int i = 0; i < jumlah_wifi; i++) {
       if (i) s += ',';
@@ -626,7 +571,7 @@ void tanganiScan() {
     bool sibuk = (kandidat_status == KND_MEMUTUS || kandidat_status == KND_PROSES);
     if (!sibuk && (waktu_scan_mulai == 0 || millis() - waktu_scan_mulai > 2500)) {
       WiFi.scanDelete();
-      WiFi.scanNetworks(true);   // asinkron: tidak menunda apa pun
+      WiFi.scanNetworks(true);   // asinkron
       waktu_scan_mulai = millis();
     }
     kirimJson(200, sibuk ? F("{\"scanning\":false,\"networks\":[],\"sibuk\":true}") : F("{\"scanning\":true,\"networks\":[]}"));
@@ -752,7 +697,7 @@ void tanganiAck() {
   kirimJson(200, F("{\"ok\":true}"));
 }
 
-// Deteksi captive portal Android/iOS/Windows + semua alamat lain saat lewat AP -> halaman setup
+// Captive portal: klien AP yang membuka alamat lain diarahkan ke halaman setup.
 void tanganiCaptive() {
   if (viaAP()) {
     server.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/", true);
@@ -779,18 +724,10 @@ void siapkanServer() {
 }
 #endif  // PAKAI_WIFI
 
-
-// ============================================================================
-// OLED templeOS - tampilan utama (header, angka gas, gauge 3 zona, suhu/RH, wajah robot animasi)
-// Status Wi-Fi TIDAK ditampilkan di layar utama; hanya muncul di layar info setelah tombol BOOT ditekan.
-// ============================================================================
-// Batas zona gauge (hanya untuk tampilan bar; kelas AMAN/WASPADA/BAHAYA tetap dari model_gas.h)
-// dan sama dengan batas pada dashboard (config.json).
 const int GAUGE_BATAS_WASPADA = 336;
 const int GAUGE_BATAS_BAHAYA  = 1762;
-uint8_t frame_oled = 0;   // pencacah animasi (kedip mata, denyut indikator, header BAHAYA)
+uint8_t frame_oled = 0;
 
-// Ikon kecil 7x10 px
 void ikonTermometer(int x, int y) {
   display.drawRoundRect(x + 2, y, 4, 7, 1, SSD1306_WHITE);
   display.fillRect(x + 3, y + 3, 2, 4, SSD1306_WHITE);
@@ -802,7 +739,7 @@ void ikonTetes(int x, int y) {
   display.fillCircle(x + 3, y + 6, 3, SSD1306_WHITE);
 }
 
-// Posisi isi gauge (0..lebar). Tiga zona sama lebar (aman | waspada | bahaya) agar nilai kecil tetap terlihat.
+// Tiga zona sama lebar agar nilai kecil tetap terlihat.
 int posisiGauge(int gas, int lebar) {
   float zona = lebar / 3.0f;
   float pos;
@@ -816,7 +753,6 @@ int posisiGauge(int gas, int lebar) {
   return constrain((int)(pos + 0.5f), 0, lebar);
 }
 
-// Bar gauge dengan penanda batas zona
 void gambarGauge(int x, int y, int lebar, int tinggi, int gas) {
   display.drawRoundRect(x, y, lebar, tinggi, 2, SSD1306_WHITE);
   int isi = posisiGauge(gas, lebar - 4);
@@ -829,7 +765,6 @@ void gambarGauge(int x, int y, int lebar, int tinggi, int gas) {
   display.drawFastVLine(t2, y + tinggi, 2, SSD1306_WHITE);
 }
 
-// Header berwarna (bar putih, teks hitam). Mengembalikan setelah teks putih dipulihkan.
 void mulaiHeader(bool terisi) {
   if (terisi) {
     display.fillRect(0, 0, 128, 12, SSD1306_WHITE);
@@ -840,20 +775,17 @@ void mulaiHeader(bool terisi) {
   }
 }
 
-// Wajah robot animasi di sisi kanan (0: AMAN, 1: WASPADA, 2: BAHAYA) + meter 3 segmen
+// status_kelas 0: AMAN, 1: WASPADA, 2: BAHAYA
 void gambarRobot(int status_kelas, uint8_t frame) {
   const int kx = 109;   // sumbu tengah wajah
-  // antena (ujung berkedip)
   display.drawFastVLine(kx, 18, 4, SSD1306_WHITE);
   if (frame % 2 == 0 || status_kelas == 0) display.fillCircle(kx, 16, 2, SSD1306_WHITE);
   else display.drawCircle(kx, 16, 2, SSD1306_WHITE);
 
-  // kepala + telinga
   display.drawRoundRect(kx - 16, 22, 32, 24, 6, SSD1306_WHITE);
   display.fillRect(kx - 19, 29, 3, 8, SSD1306_WHITE);
   display.fillRect(kx + 16, 29, 3, 8, SSD1306_WHITE);
 
-  // mata
   bool kedip = (frame % 12) == 11;
   const int mx[2] = {kx - 8, kx + 8};
   for (int i = 0; i < 2; i++) {
@@ -868,7 +800,6 @@ void gambarRobot(int status_kelas, uint8_t frame) {
     }
   }
 
-  // mulut
   if (status_kelas == 0) {
     display.drawFastHLine(kx - 5, 40, 11, SSD1306_WHITE);
     display.drawPixel(kx - 6, 39, SSD1306_WHITE);
@@ -880,7 +811,6 @@ void gambarRobot(int status_kelas, uint8_t frame) {
     else display.drawRect(kx - 5, 37, 11, 6, SSD1306_WHITE);
   }
 
-  // meter tingkat bahaya: 3 segmen
   for (int i = 0; i < 3; i++) {
     int sx = kx - 16 + i * 12;
     if (i <= status_kelas) display.fillRect(sx, 51, 8, 8, SSD1306_WHITE);
@@ -888,20 +818,17 @@ void gambarRobot(int status_kelas, uint8_t frame) {
   }
 }
 
-// Layar utama (selalu tampil kecuali layar info Wi-Fi sesudah BOOT ditekan)
 void tampilkanOLED(int gas_stabil, float suhu, float rh, int status_kelas) {
   if (!oled_ok) return;
   frame_oled++;
   display.clearDisplay();
   display.setTextSize(1);
 
-  // ---- SENSOR ERROR: tidak ada prediksi, bukan AMAN ----
   if (status_kelas == STATUS_SENSOR_ERROR) {
     mulaiHeader(frame_oled % 2 == 0);
     display.setCursor(16, 2);
     display.print(F("SENSOR ERROR"));
     display.setTextColor(SSD1306_WHITE);
-    // ikon segitiga peringatan
     display.drawTriangle(20, 54, 40, 54, 30, 18, SSD1306_WHITE);
     display.setCursor(28, 30);
     display.print(F("!"));
@@ -919,9 +846,8 @@ void tampilkanOLED(int gas_stabil, float suhu, float rh, int status_kelas) {
     return;
   }
 
-  // ---- header: indikator hidup + status | merek ----
   bool bahaya = (status_kelas == 2);
-  mulaiHeader(!bahaya || (frame_oled % 2 == 0));   // BAHAYA: header berkedip
+  mulaiHeader(!bahaya || (frame_oled % 2 == 0));
   bool denyut = (frame_oled % 2 == 0);
   uint16_t warna_ind = (bahaya && !(frame_oled % 2 == 0)) ? SSD1306_WHITE : SSD1306_BLACK;
   if (denyut) display.fillCircle(6, 6, 2, warna_ind);
@@ -932,7 +858,6 @@ void tampilkanOLED(int gas_stabil, float suhu, float rh, int status_kelas) {
   display.print(F("templeOS"));
   display.setTextColor(SSD1306_WHITE);
 
-  // ---- kolom kiri: gas, gauge, suhu & kelembapan ----
   display.drawFastVLine(87, 15, 47, SSD1306_WHITE);
   display.setCursor(0, 15);
   display.print(F("GAS"));
@@ -956,15 +881,12 @@ void tampilkanOLED(int gas_stabil, float suhu, float rh, int status_kelas) {
   if (isnan(rh)) display.print(F("--"));
   else display.printf("%.0f%%", rh);
 
-  // ---- kolom kanan: wajah robot ----
   gambarRobot(status_kelas, frame_oled);
   display.display();
 }
 
 #if PAKAI_WIFI
-// Layar info Wi-Fi: HANYA muncul 30 dtk setelah tombol BOOT ditekan. Menampilkan nama AP, sandi 8 angka,
-// alamat portal, dan status koneksi Wi-Fi. Header tetap memuat status + gas + sisa waktu tampil.
-// Layar BAHAYA dan SENSOR ERROR tidak pernah digantikan (keselamatan lebih penting daripada instruksi setup).
+// Layar info Wi-Fi sementara. Pemanggil tidak boleh memakainya saat BAHAYA atau SENSOR ERROR.
 void tampilkanOLEDSetup(int status_kelas, int gas, float suhu) {
   if (!oled_ok) return;
   char s[33], ip[16], kode[9];
@@ -1003,7 +925,6 @@ void tampilkanOLEDSetup(int status_kelas, int gas, float suhu) {
 }
 #endif
 
-// Mengekstrak nilai string dari JSON sederhana tanpa library tambahan
 String ekstrakNilaiJson(const String& json, const String& kunci) {
   String cari = "\"" + kunci + "\"";
   int idx = json.indexOf(cari);
@@ -1029,9 +950,7 @@ String ekstrakNilaiJson(const String& json, const String& kunci) {
   return hasil;
 }
 
-// Perintah Serial opsional dari alat di PC (bukan dashboard): SETWIFI:{"ssid":"..","pass":".."}
-// Perintah ini TIDAK langsung menyimpan: kredensial dicoba dulu lewat jalur yang sama dengan portal
-// dan baru disimpan bila koneksi berhasil. Password tidak pernah dicetak balik.
+// SETWIFI:{"ssid":"..","pass":".."} dari PC. Disimpan hanya bila koneksinya berhasil.
 void cekPerintahSerial() {
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
@@ -1064,9 +983,7 @@ void cekPerintahSerial() {
   }
 }
 
-// Tombol BOOT (GPIO 0), dipantau dari loop() tanpa blocking:
-//   tekan (kapan saja) -> Wi-Fi setup "templeOS-Setup" LANGSUNG dibuka dan nama AP + sandi tampil di OLED
-//   tahan 10 detik     -> hapus SEMUA jaringan tersimpan + buat kode baru
+// Tombol BOOT: tekan = buka portal dan tampilkan sandi 30 detik; tahan 10 detik = hapus semua Wi-Fi.
 void cekTombolBOOT() {
   bool ditekan = (digitalRead(PIN_TOMBOL_BOOT) == LOW);
   unsigned long sekarang = millis();
@@ -1076,8 +993,8 @@ void cekTombolBOOT() {
       boot_tahan_10 = false;
 #if PAKAI_WIFI
       perintah_buka_portal = true;
-      waktu_tampil_info = sekarang + 30000;   // info Wi-Fi tampil 30 dtk lalu layar utama kembali
-      if (terakhir_status == 0 || terakhir_status == 1) {   // tidak menimpa layar BAHAYA/SENSOR ERROR
+      waktu_tampil_info = sekarang + 30000;
+      if (terakhir_status == 0 || terakhir_status == 1) {   // jangan timpa layar BAHAYA/SENSOR ERROR
         tampilkanOLEDSetup(terakhir_status, terakhir_gas, terakhir_suhu);
       }
 #endif
@@ -1105,14 +1022,10 @@ void cekTombolBOOT() {
   }
 }
 
-// Memulai Wi-Fi TANPA menunggu terhubung (dipanggil sekali di setup()):
-// - memuat jaringan tersimpan (NVS) dan memulai percobaan ke jaringan terakhir yang berhasil
-// - menyalakan web server portal (aktif di AP maupun jaringan rumah)
-// Pembukaan AP setup/pemulihan dan percobaan ulang dikelola task portal (kelolaWiFi).
 void mulaiWiFi() {
 #if PAKAI_WIFI
   muatDaftarWiFi();
-  WiFi.persistent(false);   // kredensial hanya di NVS kita (tidak ada salinan kedua di stack Wi-Fi)
+  WiFi.persistent(false);   // kredensial cukup di NVS sendiri
   WiFi.setHostname(HOSTNAME_PERANGKAT);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
@@ -1120,7 +1033,7 @@ void mulaiWiFi() {
   siapkanServer();
   server.begin();
   waktu_putus_sejak = millis();
-  waktu_tampil_info = 0;   // info Wi-Fi/sandi TIDAK tampil otomatis saat boot; hanya setelah tombol BOOT ditekan
+  waktu_tampil_info = 0;
   if (jumlah_wifi > 0) {
     mulaiBeginWiFi(daftar_wifi[0].ssid, daftar_wifi[0].pass);
     idx_coba = 1;
@@ -1130,12 +1043,10 @@ void mulaiWiFi() {
 }
 
 #if PAKAI_WIFI
-// Dipanggil terus-menerus oleh task portal (core 0). Semua langkah non-blocking.
 void kelolaWiFi() {
   unsigned long sekarang = millis();
   bool terhubung = (WiFi.status() == WL_CONNECTED);
 
-  // --- perintah dari loop() (tombol BOOT / Serial) ---
   if (perintah_buka_portal) {
     perintah_buka_portal = false;
     bukaAP();
@@ -1159,7 +1070,6 @@ void kelolaWiFi() {
     memset(p, 0, sizeof(p));
   }
 
-  // --- percobaan koneksi baru (kandidat) ---
   if (kandidat_status == KND_MEMUTUS) {
     if (!terhubung || sekarang - kandidat_mulai > 2500) {
       got_ip_event = false;
@@ -1170,7 +1080,7 @@ void kelolaWiFi() {
     }
   } else if (kandidat_status == KND_PROSES) {
     if (got_ip_event && terhubung) {
-      catatBerhasil(kandidat_ssid, kandidat_pass);   // BARU disimpan setelah benar-benar terhubung
+      catatBerhasil(kandidat_ssid, kandidat_pass);
       kandidat_status = KND_BERHASIL;
       kandidat_selesai = sekarang;
       memset(kandidat_pass, 0, sizeof(kandidat_pass));
@@ -1182,9 +1092,9 @@ void kelolaWiFi() {
       kandidat_status = KND_GAGAL;
       kandidat_selesai = sekarang;
       memset(kandidat_pass, 0, sizeof(kandidat_pass));
-      WiFi.disconnect(false, false, 0);   // hentikan percobaan gagal; jaringan lama TIDAK dihapus
+      WiFi.disconnect(false, false, 0);   // jaringan tersimpan tidak dihapus
       idx_coba = 0;
-      waktu_coba_wifi = 0;                // segera kembali ke jaringan tersimpan
+      waktu_coba_wifi = 0;
       Serial.println(F("{\"info\":\"WIFI_BARU_GAGAL\"}"));
     }
   } else if ((kandidat_status == KND_BERHASIL || kandidat_status == KND_GAGAL) && sekarang - kandidat_selesai > 300000UL) {
@@ -1192,7 +1102,6 @@ void kelolaWiFi() {
   }
   terhubung = (WiFi.status() == WL_CONNECTED);
 
-  // --- transisi terhubung / terputus ---
   if (terhubung != wifi_terhubung_sebelumnya) {
     wifi_terhubung_sebelumnya = terhubung;
     perbaruiInfoOLED();
@@ -1208,29 +1117,27 @@ void kelolaWiFi() {
     }
   }
 
-  // --- sambung otomatis ke jaringan tersimpan bergiliran (bukan saat kandidat berjalan) ---
   if (!terhubung && jumlah_wifi > 0 && kandidat_status != KND_MEMUTUS && kandidat_status != KND_PROSES &&
       sekarang - waktu_coba_wifi >= INTERVAL_RECONNECT_WIFI &&
-      !(ap_aktif && WiFi.softAPgetStationNum() > 0)) {   // HP sedang memakai AP: jangan ganggu kanal
+      !(ap_aktif && WiFi.softAPgetStationNum() > 0)) {   // HP sedang memakai AP: jangan ganti kanal
     waktu_coba_wifi = sekarang;
     if (idx_coba >= jumlah_wifi) idx_coba = 0;
     mulaiBeginWiFi(daftar_wifi[idx_coba].ssid, daftar_wifi[idx_coba].pass);
     idx_coba++;
   }
 
-  // --- Wi-Fi putus >= 60 dtk: alur komunikasi beralih ke Serial USB (telemetri Serial memang selalu dikirim) ---
+  // setelah 60 detik tanpa Wi-Fi, dashboard beralih ke Serial USB
   bool usb_baru = !terhubung && (sekarang - waktu_putus_sejak >= 60000UL);
   if (usb_baru != mode_usb) {
     mode_usb = usb_baru;
     Serial.println(mode_usb ? F("{\"info\":\"MODE_SERIAL_USB\"}") : F("{\"info\":\"MODE_WIFI\"}"));
   }
 
-  // --- kebijakan AP: templeOS-Setup SELALU menyala (juga saat sudah terhubung ke Wi-Fi rumah) ---
+  // AP sengaja selalu menyala, juga saat sudah terhubung
   if (!ap_aktif) bukaAP();
 }
 
-// Task portal di core 0: web server, DNS captive portal, dan manajemen Wi-Fi.
-// Bila klien HTTP macet, hanya task ini yang menunggu; loop() di core 1 (alarm) tidak terpengaruh.
+// Task terpisah supaya klien HTTP yang macet tidak menahan alarm di loop().
 void tugasPortal(void* parameter) {
   (void)parameter;
   for (;;) {
@@ -1242,17 +1149,13 @@ void tugasPortal(void* parameter) {
 }
 #endif
 
-
-
 #if PAKAI_WIFI
-// Task MQTT di core 0. Semua akses objek `mqtt`/`espClient` hanya terjadi di task ini.
-// Jika Wi-Fi/broker/internet tidak tersedia, hanya task ini yang menunggu; loop() di core 1
-// (sensor -> model -> aktuator -> OLED -> Serial USB) tetap berjalan normal.
+// Objek mqtt dan espClient hanya boleh diakses dari task ini.
 void tugasMQTT(void* parameter) {
   (void)parameter;
   mqtt.setServer(mqtt_server, mqtt_port);
   mqtt.setBufferSize(512);
-  mqtt.setSocketTimeout(5);            // default PubSubClient 15 detik
+  mqtt.setSocketTimeout(5);   // default 15 detik
   espClient.setConnectionTimeout(3000);
 
   unsigned long waktu_coba_reconnect = 0;
@@ -1277,7 +1180,7 @@ void tugasMQTT(void* parameter) {
         if (mqtt.connect(client_id.c_str(), topic_koneksi, 1, true, "offline")) {
           mqtt.publish(topic_koneksi, "online", true);
         }
-        waktu_coba_reconnect = millis();   // jeda dihitung setelah percobaan selesai
+        waktu_coba_reconnect = millis();
       }
     } else {
       mqtt_terhubung = true;
@@ -1303,13 +1206,9 @@ void tugasMQTT(void* parameter) {
 }
 #endif
 
-// Mengirim JSON ke Serial (wajib untuk failover dashboard) dan menyerahkannya ke task MQTT.
-// Format data normal TETAP sama dengan yang dibaca dashboard (app.py):
-//   {"boot":..,"seq":..,"gas":..,"suhu":..,"rh":..,"status":..,"label":".."}
-// - suhu/rh = null jika DHT11 tidak valid (tidak lagi diisi angka karangan 30.0/65.0).
-//   Dashboard menolak baris itu (tidak membuat prediksi/riwayat palsu); alarm lokal ESP32 tetap jalan.
-// - Jika MQ-2 tidak terbaca, dikirim {"boot":..,"seq":..,"error":"MQ2_TIDAK_TERBACA",...} tanpa
-//   "gas"/"status", sehingga dashboard tidak menganggapnya sebagai prediksi (apalagi AMAN).
+// JSON ini dibaca dashboard (app.py), jadi formatnya jangan diubah sembarangan.
+// DHT11 tidak valid: suhu/rh = null. MQ-2 gagal: field "error" tanpa "gas"/"status",
+// agar dashboard tidak menganggapnya prediksi.
 void kirimTelemetri(int gas_stabil, float suhu, float rh, bool dht_ok, int status_kelas, const char* label_status) {
   unsigned long sekarang = millis();
   if (sekarang - waktu_kirim_data < INTERVAL_KIRIM_DATA) {
@@ -1339,11 +1238,9 @@ void kirimTelemetri(int gas_stabil, float suhu, float rh, bool dht_ok, int statu
              (unsigned long)boot_id, seq_num, gas_stabil, teks_suhu, teks_rh, status_kelas, label_status);
   }
 
-  // Selalu kirim JSON 1 baris ke USB Serial agar jalur cadangan app.py langsung siap (tanpa internet)
   Serial.println(payload_json);
 
 #if PAKAI_WIFI
-  // Tidak menunggu broker: paket terbaru cukup ditaruh, task MQTT yang mengirim jika tersambung.
   PaketMQTT p;
   memset(&p, 0, sizeof(p));
   strncpy(p.data, payload_json, sizeof(p.data) - 1);
@@ -1364,7 +1261,6 @@ void kirimTelemetri(int gas_stabil, float suhu, float rh, bool dht_ok, int statu
 #endif
 }
 
-// Layar sapaan singkat saat menyala
 void splashOLED() {
   if (!oled_ok) return;
   for (int i = 0; i <= 20; i++) {
@@ -1384,7 +1280,6 @@ void splashOLED() {
   }
 }
 
-// Layar loading pre-heat di awal sebelum masuk mode deteksi aktif
 void jalankanPreHeat(int durasi_detik) {
   for (int detik = 0; detik <= durasi_detik; detik++) {
     unsigned long awal_detik = millis();
@@ -1504,8 +1399,8 @@ void aturAktuator(int status_kelas) {
 
 void setup() {
   Serial.begin(115200);
-  analogReadResolution(12);                   // Rentang 0 - 4095
-  analogSetPinAttenuation(PIN_MQ2, ADC_11db); // Rentang baca hingga ~3.1V - 3.3V
+  analogReadResolution(12);
+  analogSetPinAttenuation(PIN_MQ2, ADC_11db);   // rentang baca sampai ~3.3 V
 
   pinMode(PIN_TOMBOL_BOOT, INPUT_PULLUP);
   pinMode(PIN_LED_HIJAU, OUTPUT);
@@ -1518,8 +1413,8 @@ void setup() {
   digitalWrite(PIN_LED_MERAH, LOW);
   noTone(PIN_BUZZER);
 
-  Wire.begin(21, 22); // SDA = GPIO 21, SCL = GPIO 22
-  Wire.setClock(400000);   // I2C 400 kHz: refresh OLED lebih cepat dan animasi lebih mulus
+  Wire.begin(21, 22);
+  Wire.setClock(400000);
   oled_ok = display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
   if (oled_ok) {
     display.clearDisplay();
@@ -1529,11 +1424,9 @@ void setup() {
   dht.begin();
   boot_id = (esp_random() % 900000) + 100000;
 
-  // Wi-Fi dimulai TANPA menunggu terhubung; deteksi gas tidak bergantung pada Wi-Fi/internet
   mulaiWiFi();
 
 #if PAKAI_WIFI
-  // Portal/Wi-Fi dan MQTT di task terpisah (core 0) agar tidak pernah memblokir loop() (core 1)
   xTaskCreatePinnedToCore(tugasPortal, "tugasPortal", 12288, NULL, 1, NULL, 0);
   xTaskCreatePinnedToCore(tugasMQTT, "tugasMQTT", 8192, NULL, 1, NULL, 0);
 #endif
@@ -1552,10 +1445,9 @@ void loop() {
   bool gas_ok = mq2Valid();
   bool dht_ok = dhtValid();
 
-  // Inferensi klasifikasi dari model_gas.h (0: AMAN, 1: WASPADA, 2: BAHAYA)
   int status_kelas;
   if (!gas_ok) {
-    status_kelas = STATUS_SENSOR_ERROR;      // tidak ada input gas yang sah -> tidak ada prediksi
+    status_kelas = STATUS_SENSOR_ERROR;
   } else if (dht_ok) {
     status_kelas = predict_gas((float)gas_stabil, suhu_c, kelembapan_rh);
   } else {
@@ -1573,7 +1465,6 @@ void loop() {
   terakhir_gas = gas_stabil;
   terakhir_suhu = dht_ok ? suhu_c : NAN;
 
-  // Selama portal Wi-Fi terbuka layar setup TETAP tampil (tanpa bergantian) kecuali kondisi BAHAYA / SENSOR ERROR.
   bool tampil_setup = false;
 #if PAKAI_WIFI
   tampil_setup = (status_kelas == 0 || status_kelas == 1) && perluLayarSetup();
@@ -1586,7 +1477,6 @@ void loop() {
   }
   kirimTelemetri(gas_stabil, suhu_c, kelembapan_rh, dht_ok, status_kelas, label_status);
 
-  // Jeda ~500 ms dibagi irisan 10 ms agar perintah Serial dan tombol BOOT tetap responsif
   unsigned long awal_jeda = millis();
   while (millis() - awal_jeda < 500) {
     cekPerintahSerial();
